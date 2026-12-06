@@ -15,6 +15,7 @@ export interface Server {
   cid?: string;
   wg?: string;
   links?: string;
+  mode?: string;
   streamsPerCred?: number;
   sb?: any;     // sing-box конфигурация
 }

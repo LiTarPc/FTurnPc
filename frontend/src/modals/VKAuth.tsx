@@ -25,7 +25,9 @@ export default function VKAuth({ onClose }: Props) {
   };
 
   useEffect(() => {
-    void refresh();
+    GetVKSessionStatus()
+      .then((s: any) => setStatus(s as VKSessionStatus))
+      .catch((e: unknown) => setError(String(e)));
   }, []);
 
   useEffect(() => {
@@ -124,7 +126,8 @@ export default function VKAuth({ onClose }: Props) {
           </ol>
 
           <div className="vk-note">
-            Cookie даёт доступ к аккаунту VK. Не отправляйте его другим людям. Ядро хранит сессию
+            Можно вставить заголовок Cookie или готовый JSON <b>vk_session.json</b> (например, с Android).
+            Cookie даёт доступ к аккаунту VK — не отправляйте его другим людям. Ядро хранит сессию
             локально и само обновляет ротированные cookie.
           </div>
 

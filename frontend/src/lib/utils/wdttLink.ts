@@ -9,7 +9,23 @@ export interface WdttLink {
   name: string;
   wg?: string;
   links?: string;
+  mode?: string;
+  power?: number;
+  streamsPerCred?: number;
   sb?: any;     // sing-box конфигурация (endpoints/outbounds или URI)
+  // Поля upstream freeturn://, которые переносятся в поля FTurnPc ниже.
+  vk?: string;
+  n?: number;
+  spc?: number;
+}
+
+// normalizeUpstreamFields переносит ключи upstream freeturn:// (vk, n, spc, mode)
+// в поля, которые понимает FTurnPc. Без ссылки VK Calls ядро 5.x не запускается.
+function normalizeUpstreamFields(parsed: WdttLink): WdttLink {
+  if (!parsed.links && parsed.vk) parsed.links = parsed.vk;
+  if (!parsed.power && parsed.n) parsed.power = parsed.n;
+  if (!parsed.streamsPerCred && parsed.spc) parsed.streamsPerCred = parsed.spc;
+  return parsed;
 }
 
 function decodeB64String(b64: string): string | null {
@@ -37,6 +53,7 @@ export function parseWdttUrl(raw: string): WdttLink | null {
       try {
         const parsed = JSON.parse(str) as WdttLink;
         if (parsed && (parsed.peer || parsed.wg)) {
+          normalizeUpstreamFields(parsed);
           if (!parsed.name) parsed.name = "Server";
           return parsed;
         }
@@ -69,6 +86,7 @@ export function parseWdttUrl(raw: string): WdttLink | null {
       try {
         const parsed = JSON.parse(jsonStr) as WdttLink;
         if (parsed && typeof parsed === 'object') {
+          normalizeUpstreamFields(parsed);
           if (linksUrl) parsed.links = linksUrl;
           if (!parsed.name) parsed.name = "Server";
           return parsed;

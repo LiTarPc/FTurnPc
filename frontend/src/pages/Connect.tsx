@@ -234,11 +234,14 @@ export default function Connect() {
           provider: consumed.provider || '',
           peer: consumed.peer || '',
           transport: consumed.transport || '',
+          mode: consumed.mode || '',
           obf: consumed.obf || '',
           key: consumed.key || '',
           cid: consumed.cid || '',
           wg: consumed.wg || '',
           links: consumed.links || '',
+          power: consumed.power,
+          streamsPerCred: consumed.streamsPerCred,
         };
         await SaveProfile(name, fullProfile as any);
         const existing = serverStore.getAll().find(s => s.name === name);

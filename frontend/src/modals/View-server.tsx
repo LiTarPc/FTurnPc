@@ -261,6 +261,20 @@ export function ViewServer({ server, onClose, onSave }: Props) {
               />
             </div>
 
+            <div className="form-group">
+              <label>Ссылка VK Calls (обязательно)</label>
+              <input
+                type="text"
+                className="input"
+                value={links}
+                onChange={e => setLinks(e.target.value)}
+                placeholder="https://vk.ru/call/join/..."
+              />
+              <span style={{ fontSize: 11, color: 'var(--text-3)', lineHeight: 1.4 }}>
+                Одна или несколько ссылок через запятую. Без неё подключение через VK не запустится.
+              </span>
+            </div>
+
             <div className="form-group row" style={{ marginTop: 14, marginBottom: 4 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--text-3)' }}>
                 <input 
@@ -276,17 +290,6 @@ export function ViewServer({ server, onClose, onSave }: Props) {
             {devMode && (
               <>
                 <hr />
-                
-                <div className="form-group row">
-                  <label>Мессенджер (Links):</label>
-                  <input 
-                    type="text" 
-                    className="input" 
-                    value={links} 
-                    onChange={e => setLinks(e.target.value)}
-                    placeholder="Ссылка звонка"
-                  />
-                </div>
 
                 <div className="form-group row">
                   <label>Peer (Address):</label>

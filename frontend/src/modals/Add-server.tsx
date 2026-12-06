@@ -13,6 +13,7 @@ export default function AddServer({ onClose, onAdd }: Props) {
   const [link, setLink] = useState('');
   const [parsed, setParsed] = useState<any>(null);
   const [name, setName] = useState('');
+  const [vkLink, setVkLink] = useState('');
 
   const applyLink = (raw: string) => {
     setLink(raw);
@@ -20,48 +21,42 @@ export default function AddServer({ onClose, onAdd }: Props) {
     if (p) {
       setParsed(p);
       setName(p.name || 'Server');
+      setVkLink(p.links || '');
     } else {
       setParsed(null);
+      setVkLink('');
     }
   };
 
   const handleAdd = async () => {
     if (!parsed || !name.trim()) return;
 
-    try {
-      await SaveProfile(name.trim(), {
-        name: name.trim(),
-        provider: parsed.provider || '',
-        peer: parsed.peer || '',
-        transport: parsed.transport || '',
-        obf: parsed.obf || '',
-        key: parsed.key || '',
-        cid: parsed.cid || '',
-        wg: parsed.wg || '',
-        sb: parsed.sb || undefined,
-        links: parsed.links || '',
-        power: parsed.power || 9,
-        streamsPerCred: parsed.streamsPerCred || 5,
-      } as any);
-    } catch (e) {
-      console.warn('SaveProfile failed:', e);
-    }
-
-    onAdd({
+    const profile = {
       name: name.trim(),
-      host: parsed.peer || '',
-      password: parsed.key || '',
       provider: parsed.provider || '',
       peer: parsed.peer || '',
       transport: parsed.transport || '',
+      mode: parsed.mode || '',
       obf: parsed.obf || '',
       key: parsed.key || '',
       cid: parsed.cid || '',
       wg: parsed.wg || '',
       sb: parsed.sb || undefined,
-      links: parsed.links || '',
+      links: (vkLink || parsed.links || '').trim(),
       power: parsed.power || 9,
       streamsPerCred: parsed.streamsPerCred || 5,
+    };
+
+    try {
+      await SaveProfile(name.trim(), profile as any);
+    } catch (e) {
+      console.warn('SaveProfile failed:', e);
+    }
+
+    onAdd({
+      ...profile,
+      host: parsed.peer || '',
+      password: parsed.key || '',
     });
     onClose();
   };
@@ -96,12 +91,24 @@ export default function AddServer({ onClose, onAdd }: Props) {
           />
 
           {parsed && (
-            <input 
-              className="as-input" 
-              placeholder="Название сервера" 
-              value={name} 
-              onChange={e => setName(e.target.value)} 
-            />
+            <>
+              <input
+                className="as-input"
+                placeholder="Название сервера"
+                value={name}
+                onChange={e => setName(e.target.value)}
+              />
+              <input
+                className="as-input"
+                placeholder="Ссылка VK Calls: https://vk.ru/call/join/..."
+                value={vkLink}
+                onChange={e => setVkLink(e.target.value)}
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-3)', lineHeight: 1.45, marginBottom: 6 }}>
+                Ссылка звонка нужна для подключения через VK. Если она не перенеслась из ссылки сервера,
+                вставьте её сюда или позже в редакторе профиля.
+              </div>
+            </>
           )}
           
           <button className="as-btn accent-button" onClick={handleAdd} disabled={!parsed || !name.trim()}>Добавить сервер</button>
