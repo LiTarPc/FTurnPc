@@ -41,6 +41,7 @@ func (e *FreeturnEngine) parseLogs(r io.Reader) {
 		}
 
 		lowerLine := strings.ToLower(line)
+		e.noteVKAuthFailure(lowerLine)
 		if strings.Contains(lowerLine, "localhost:8765") || strings.Contains(lowerLine, "localhost:2212") ||
 			strings.Contains(lowerLine, "127.0.0.1:8765") || strings.Contains(lowerLine, "127.0.0.1:2212") ||
 			strings.Contains(lowerLine, "manual captcha") {
@@ -72,6 +73,39 @@ func (e *FreeturnEngine) parseLogs(r io.Reader) {
 	}
 	if err := scanner.Err(); err != nil {
 		log.Printf("[FT] Ошибка чтения логов FreeTurn: %v", err)
+	}
+}
+
+// noteVKAuthFailure turns VK login failures into a stopped session instead of
+// an endless reconnect loop. The core exits after these fatal provider errors.
+func (e *FreeturnEngine) noteVKAuthFailure(lowerLine string) {
+	failure, message := vkAuthFailure(lowerLine)
+	if failure == nil {
+		return
+	}
+
+	e.mu.Lock()
+	first := e.failureErr == nil
+	if first {
+		e.failureErr = failure
+	}
+	e.mu.Unlock()
+	if !first {
+		return
+	}
+	emitSessionLog(e.appCtx, "ERROR", "[VK] "+message)
+	runtime.EventsEmit(e.appCtx, "vk_session_invalid", message)
+}
+
+func vkAuthFailure(lowerLine string) (error, string) {
+	switch {
+	case strings.Contains(lowerLine, "сессия vk не найдена") || strings.Contains(lowerLine, "vk_session_required"):
+		return ErrVKSessionMissing, "Сессия VK не найдена. Откройте «VK-сессия» в боковом меню и вставьте Cookie с vk.ru."
+	case strings.Contains(lowerLine, "сессия vk истекла") || strings.Contains(lowerLine, "vk_session_expired") ||
+		strings.Contains(lowerLine, "vk session rejected") || strings.Contains(lowerLine, "vk session expired"):
+		return ErrVKSessionExpired, "Сессия VK истекла. Откройте «VK-сессия» в боковом меню и вставьте свежие Cookie с vk.ru."
+	default:
+		return nil, ""
 	}
 }
 

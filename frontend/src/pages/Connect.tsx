@@ -289,6 +289,9 @@ export default function Connect() {
       const msg = e?.message || String(e);
       logStore.push('ERROR', `Ошибка Connect: ${msg}`);
       toastStore.show(`Ошибка: ${msg}`, 5000);
+      if (/сессия vk|vk-сессия|vk_session/i.test(msg)) {
+        window.dispatchEvent(new Event('fturn:open-vk'));
+      }
       tunnelStore.set('idle');
     }
   };

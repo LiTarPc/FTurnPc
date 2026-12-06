@@ -1,16 +1,17 @@
 import { useState, useEffect } from 'react';
-import { IconSettings2, IconX, IconRefresh, IconDownload, IconFolderOpen } from '@tabler/icons-react';
+import { IconSettings2, IconX, IconRefresh, IconDownload, IconFolderOpen, IconKey } from '@tabler/icons-react';
 import { settingsStore } from '../lib/store';
 import { tunnelStore } from '../lib/stores/tunnelStore';
 import { toastStore } from '../lib/stores/toastStore';
-import type { AppSettings } from '../lib/types';
-import { SetTrayEnabled, SetAutoStart, GetAutoStart, CheckCoreUpdate, UpdateCore, GetCoreVersion, SelectAndReplaceCore } from '../../wailsjs/go/backend/App';
+import type { AppSettings, VKSessionStatus } from '../lib/types';
+import { SetTrayEnabled, SetAutoStart, GetAutoStart, CheckCoreUpdate, UpdateCore, GetCoreVersion, SelectAndReplaceCore, GetVKSessionStatus } from '../../wailsjs/go/backend/App';
 
 interface Props {
   onClose: () => void;
+  onVK?: () => void;
 }
 
-export default function Settings({ onClose }: Props) {
+export default function Settings({ onClose, onVK }: Props) {
   const [settings, setSettings] = useState<AppSettings>(() => settingsStore.get());
   const [autoStartBusy, setAutoStartBusy] = useState(true);
   const [tunnelState, setTunnelState] = useState(() => tunnelStore.get());
@@ -24,6 +25,7 @@ export default function Settings({ onClose }: Props) {
   const [coreUpdating, setCoreUpdating] = useState(false);
   const [coreProgress, setCoreProgress] = useState(0);
   const [coreProgressMsg, setCoreProgressMsg] = useState<string>('');
+  const [vkStatus, setVkStatus] = useState<VKSessionStatus | null>(null);
 
   // Sync autoStart and GetCoreVersion on open
   useEffect(() => {
@@ -51,6 +53,17 @@ export default function Settings({ onClose }: Props) {
         }
       });
     }
+  }, []);
+
+  useEffect(() => {
+    const load = () => {
+      GetVKSessionStatus()
+        .then((s: any) => setVkStatus(s as VKSessionStatus))
+        .catch((err: unknown) => console.error('GetVKSessionStatus:', err));
+    };
+    load();
+    window.addEventListener('fturn:vk-updated', load);
+    return () => window.removeEventListener('fturn:vk-updated', load);
   }, []);
 
   const handleCheckCore = async () => {
@@ -230,6 +243,19 @@ export default function Settings({ onClose }: Props) {
                 <IconFolderOpen size={14} /> Заменить ядро
               </button>
             </div>
+          </div>
+
+          <div className="st-nat-box" style={{ marginTop: 12 }}>
+            <div className="st-nat-title"><IconKey size={14} /> VK-сессия</div>
+            <div className="st-nat-sub">
+              Статус: <strong style={{ color: vkStatus?.authorized ? 'var(--accent)' : undefined }}>
+                {vkStatus?.envConfigured ? 'VK_COOKIES' : vkStatus?.authorized ? 'подключена' : vkStatus?.configured ? 'нужен remixsid' : 'не настроена'}
+              </strong>
+            </div>
+            {vkStatus?.updatedAt && <div className="st-nat-sub">Обновлена: {vkStatus.updatedAt}</div>}
+            <button className="st-nat-btn" onClick={onVK} disabled={!onVK || locked}>
+              <IconKey size={14} /> {vkStatus?.authorized ? 'Обновить VK-сессию' : 'Настроить VK-сессию'}
+            </button>
           </div>
 
         </div>

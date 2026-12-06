@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -276,6 +277,23 @@ func (o *Orchestrator) triggerReconnect() {
 	}
 }
 
+// stopForVKSession stops the auto-reconnect loop when VK rejects the saved web
+// session. Retrying with the same cookies would only repeat the same fatal error.
+func (o *Orchestrator) stopForVKSession(err error) {
+	o.mu.Lock()
+	o.userStopped = true
+	o.engine = nil
+	cancel := o.sessionCancel
+	o.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	msg := fmt.Sprintf("Подключение остановлено: %v. Обновите VK-сессию и подключитесь снова.", err)
+	emitSessionLog(o.appCtx, "ERROR", msg)
+	runtime.EventsEmit(o.appCtx, "state_changed", "error", msg)
+	runtime.EventsEmit(o.appCtx, "vk_session_invalid", msg)
+}
+
 func (o *Orchestrator) startSessionLog(profileName string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -362,6 +380,10 @@ func (o *Orchestrator) startEngineOnly(ctx context.Context, p ConnectParams) err
 
 	engine := NewFreeturnEngine(ctx, o.onTray, func(err error) {
 		emitSessionLog(o.appCtx, "WARN", fmt.Sprintf("[Auto-Reconnect] backend завершился: %v", err))
+		if errors.Is(err, ErrVKSessionMissing) || errors.Is(err, ErrVKSessionExpired) {
+			o.stopForVKSession(err)
+			return
+		}
 		o.triggerReconnect()
 	})
 	if err := engine.Start(p, prof); err != nil {

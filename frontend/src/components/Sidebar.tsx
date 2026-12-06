@@ -7,6 +7,7 @@ import {
   IconSun,
   IconMoon,
   IconApps,
+  IconKey,
 } from '@tabler/icons-react';
 import { themeStore } from '../lib/stores/themeStore';
 
@@ -18,10 +19,11 @@ const NAV = [
 interface Props {
   onSettings?: () => void;
   onBypass?: () => void;
+  onVK?: () => void;
   pathname?: string;
 }
 
-export default function Sidebar({ onSettings, onBypass, pathname: pathnameProp }: Props) {
+export default function Sidebar({ onSettings, onBypass, onVK, pathname: pathnameProp }: Props) {
   const navigate = useNavigate();
   const location = useLocation();
   const pathname = pathnameProp ?? location.pathname;
@@ -125,6 +127,10 @@ export default function Sidebar({ onSettings, onBypass, pathname: pathnameProp }
               <span className="nav-label">{label}</span>
             </button>
           ))}
+          <button className="nav-btn" onClick={onVK} title="VK-сессия">
+            <IconKey stroke={2} size={22} />
+            <span className="nav-label">VK</span>
+          </button>
           <button className="nav-btn" onClick={onBypass} title="Обход и сеть">
             <IconApps stroke={2} size={22} />
             <span className="nav-label">обход</span>

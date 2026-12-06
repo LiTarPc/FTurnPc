@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,7 +108,19 @@ func (e *FreeturnEngine) Start(p ConnectParams, prof *ProfileData) error {
 	if transport == "" {
 		transport = "tcp"
 	}
-	emitSessionLog(e.appCtx, "INFO", fmt.Sprintf("[FT] relay mode=%s, TURN transport=%s, local=%s:9000", mode, transport, freeTurnHost))
+	provider := freeTurnProvider(prof)
+	if err := ensureFreeTurnProviderReady(prof, provider); err != nil {
+		emitSessionLog(e.appCtx, "ERROR", fmt.Sprintf("[FT] %v", err))
+		return err
+	}
+	emitSessionLog(e.appCtx, "INFO", fmt.Sprintf("[FT] relay mode=%s, TURN transport=%s, provider=%s, local=%s:9000", mode, transport, provider, freeTurnHost))
+	if provider == freeTurnProviderVK {
+		if file := vkCookiesFileArg(); file != "" {
+			emitSessionLog(e.appCtx, "INFO", "[FT] VK web-сессия: файл ядра vk-session.json загружен")
+		} else if strings.TrimSpace(os.Getenv("VK_COOKIES")) != "" {
+			emitSessionLog(e.appCtx, "INFO", "[FT] VK web-сессия: переменная окружения VK_COOKIES")
+		}
+	}
 
 	// Generate and validate sing-box before spending time establishing FreeTurn.
 	cfgBytes, err := BuildSingboxConfig(prof, p)
@@ -248,11 +261,55 @@ func (e *FreeturnEngine) protectFreeTurnPeer(peerAddr string) error {
 	return nil
 }
 
+const (
+	freeTurnProviderVK        = "vk"
+	freeTurnProviderWorkspace = "workspace"
+	freeTurnProviderDirect    = "direct"
+)
+
+func freeTurnProvider(prof *ProfileData) string {
+	if prof == nil {
+		return freeTurnProviderVK
+	}
+	switch strings.ToLower(strings.TrimSpace(prof.Provider)) {
+	case freeTurnProviderWorkspace:
+		return freeTurnProviderWorkspace
+	case freeTurnProviderDirect:
+		return freeTurnProviderDirect
+	default:
+		return freeTurnProviderVK
+	}
+}
+
+// ensureFreeTurnProviderReady fails before launching the core when its required
+// VK web-session or call link is missing. Otherwise the core exits immediately
+// and the orchestrator would keep reconnecting in a loop.
+func ensureFreeTurnProviderReady(prof *ProfileData, provider string) error {
+	if provider != freeTurnProviderVK {
+		return nil
+	}
+	if strings.TrimSpace(prof.Links) == "" {
+		return fmt.Errorf("в профиле нет ссылки VK Calls: добавьте её в редакторе профиля (поле links)")
+	}
+	if !vkSessionUsable() {
+		return fmt.Errorf("%w: откройте «VK-сессия» в боковом меню и вставьте Cookie с vk.ru", ErrVKSessionMissing)
+	}
+	return nil
+}
+
 func buildFreeTurnArgs(p ConnectParams, prof *ProfileData, mode string) []string {
+	provider := freeTurnProvider(prof)
 	args := []string{
 		"-listen", freeTurnHost + ":9000",
 		"-peer", prof.PeerAddr,
 		"-mode", mode,
+		"-provider", provider,
+	}
+	if provider == freeTurnProviderVK {
+		args = append(args, "-platform", "desktop")
+		if file := vkCookiesFileArg(); file != "" {
+			args = append(args, "-vk-cookies-file", file)
+		}
 	}
 	if !uiManagesTurnRoutes() {
 		// On non-Windows FreeTurn owns dynamic TURN routes. On Windows the UI

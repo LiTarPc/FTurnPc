@@ -19,6 +19,15 @@ export interface Server {
   sb?: any;     // sing-box конфигурация
 }
 
+export interface VKSessionStatus {
+  configured: boolean;
+  authorized: boolean;
+  envConfigured: boolean;
+  updatedAt?: string;
+  cookieCount: number;
+  hasUserAgent: boolean;
+}
+
 export interface AppSettings {
   bypassMode: 'РУЧ' | 'АВТ';
   power: number;
