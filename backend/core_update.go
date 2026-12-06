@@ -101,6 +101,8 @@ func GetCoreVersion() string {
 			}
 			revision = s.Value
 			switch {
+			case strings.HasPrefix(s.Value, "2c4e640"):
+				return cacheVersion("v5.1.1")
 			case strings.HasPrefix(s.Value, "58d4f175"):
 				return cacheVersion("v4.1.3")
 			case strings.HasPrefix(s.Value, "08ba5882"):
@@ -169,6 +171,10 @@ func knownCoreBinaryVersion(path string) string {
 		return ""
 	}
 	switch hex.EncodeToString(h.Sum(nil)) {
+	case "5102789ac5d224c62a1f9b8784b346ac713842e4aa6924c375b669f0353c6982":
+		return "v5.1.1"
+	case "0efcd14131c19afd75b71d3fb8be32e90f83ff9e88c62647b098806463c0801a":
+		return "v5.1.0"
 	case "34533c9764079b577a59781f7e95148cc085311625611636f96597c0f3697b10":
 		return "v4.1.3"
 	case "058c35708227741afc18e7ee523d84d11ea9f6de5e3249f3968196f2bd6b3673":
