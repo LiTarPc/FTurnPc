@@ -161,6 +161,44 @@ func TestVKAuthFailureMarkers(t *testing.T) {
 	}
 }
 
+// Lines captured from the real v5.1.1 client when VK rejects the web session.
+func TestVKAuthFailureRealCoreLines(t *testing.T) {
+	expired := []string{
+		"2026/12/06 21:45:59 [WARN] [STREAM 1] [VK Auth] VK session rejected by login.vk.ru",
+		"VK_SESSION_EXPIRED",
+		"2026/12/06 21:45:59 [ERROR] сессия VK истекла или отклонена - обновите куки через VK_COOKIES или -vk-cookies-file: tcprelay: fatal error: get TURN creds: provider fatal: no streams alive",
+	}
+	for _, line := range expired {
+		got, _ := vkAuthFailure(strings.ToLower(line))
+		if !errors.Is(got, ErrVKSessionExpired) {
+			t.Fatalf("vkAuthFailure(%q) = %v, want ErrVKSessionExpired", line, got)
+		}
+		if !safeFreeTurnLogLine(line) {
+			t.Fatalf("fatal VK line hidden from logs: %q", line)
+		}
+	}
+
+	missing := "[ERROR] сессия VK не найдена: задайте переменную окружения VK_COOKIES или флаг -vk-cookies-file (куки из браузера с vk.ru)"
+	if got, _ := vkAuthFailure(strings.ToLower(missing)); !errors.Is(got, ErrVKSessionMissing) {
+		t.Fatalf("vkAuthFailure(missing) = %v, want ErrVKSessionMissing", got)
+	}
+}
+
+func TestFreeTurnReadyLineWithSessionUUIDPrefix(t *testing.T) {
+	line := "2026/12/06 21:45:58 [INFO] [session=a1e5c0d0-dbf8-40d2-a086-ffb89878fbbb] [session 1] connected (active: 1)"
+	if !isFreeTurnReadyLine(line) {
+		t.Fatalf("real TCP readiness line not recognised: %q", line)
+	}
+	pool := "2026/12/06 21:45:58 [INFO] [session=a1e5c0d0] TCP mode: pool serving traffic (active: 10)"
+	if !isFreeTurnReadyLine(pool) {
+		t.Fatalf("real TCP pool line not recognised: %q", pool)
+	}
+	ip := "2026/12/06 21:45:58 [INFO] [session=a1e5c0d0] [session 1] TURN server IP: 91.231.135.171"
+	if got := freeTurnServerIP(ip); got != "91.231.135.171" {
+		t.Fatalf("freeTurnServerIP(real line) = %q", got)
+	}
+}
+
 func TestBuildFreeTurnArgsIncludesVKProvider(t *testing.T) {
 	isolateVKConfigDir(t)
 	profile := &ProfileData{
