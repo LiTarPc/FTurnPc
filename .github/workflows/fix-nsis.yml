@@ -58,7 +58,7 @@ jobs:
           ref: ${{ env.FREETURN_CORE_COMMIT }}
           path: fturn-core
 
-      - name: Set up Go
+      - name: Set up Go for FreeTurn core
         uses: actions/setup-go@v5
         with:
           go-version: "1.27.x"
@@ -70,10 +70,6 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-
-      - name: Install Wails CLI
-        shell: pwsh
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
 
       - name: Install NSIS
         shell: pwsh
@@ -117,6 +113,19 @@ jobs:
           if (-not (Test-Path $exe)) { throw "sing-box.exe not found after extraction: $exe" }
           & $exe version
           if ($LASTEXITCODE -ne 0) { throw "sing-box version check failed" }
+
+      # Wails v2.13 binding generation cannot read Go 1.27 export data
+      # ("package context without types"). The app itself targets go 1.26,
+      # so build it with the same toolchain as Windows CI.
+      - name: Set up Go for Wails app
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: true
+
+      - name: Install Wails CLI
+        shell: pwsh
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
 
       - name: Run backend tests
         shell: pwsh
