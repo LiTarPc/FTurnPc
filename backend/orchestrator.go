@@ -292,6 +292,7 @@ func (o *Orchestrator) stopForVKSession(err error) {
 	emitSessionLog(o.appCtx, "ERROR", msg)
 	runtime.EventsEmit(o.appCtx, "state_changed", "error", msg)
 	runtime.EventsEmit(o.appCtx, "vk_session_invalid", msg)
+	o.stopLogWriter()
 }
 
 func (o *Orchestrator) startSessionLog(profileName string) {
