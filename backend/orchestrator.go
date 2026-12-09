@@ -214,16 +214,19 @@ func profilePath(name string) string {
 // ProfileData is the stored FreeTurn profile. Mode is the FreeTurn backend mode
 // (tcp/udp) and is separate from Transport, which selects the TURN transport.
 type ProfileData struct {
-	Name           string          `json:"name"`
-	Provider       string          `json:"provider"`
-	PeerAddr       string          `json:"peer"`
-	Transport      string          `json:"transport"`
-	Mode           string          `json:"mode,omitempty"`
-	Obf            string          `json:"obf"`
-	Key            string          `json:"key"`
-	Cid            string          `json:"cid"`
-	WGConfig       string          `json:"wg"`
-	Links          string          `json:"links,omitempty"`
+	Name      string `json:"name"`
+	Provider  string `json:"provider"`
+	PeerAddr  string `json:"peer"`
+	Transport string `json:"transport"`
+	Mode      string `json:"mode,omitempty"`
+	Obf       string `json:"obf"`
+	Key       string `json:"key"`
+	Cid       string `json:"cid"`
+	WGConfig  string `json:"wg"`
+	Links     string `json:"links,omitempty"`
+	// OtherRelayLink — вторая ссылка (VK или WorkSpace), чтобы переключение
+	// источника не теряло активную.
+	OtherRelayLink string          `json:"otherRelayLink,omitempty"`
 	Power          int             `json:"power,omitempty"`
 	StreamsPerCred int             `json:"streamsPerCred,omitempty"`
 	SB             json.RawMessage `json:"sb,omitempty"`
@@ -247,7 +250,28 @@ func loadProfile(name string) (*ProfileData, error) {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return nil, fmt.Errorf("profile %q parse: %w", name, err)
 	}
+	if p.Name == "" {
+		p.Name = name
+	}
 	return &p, nil
+}
+
+// saveProfileFile записывает профиль (общая точка для UI и авто-обновления пула).
+func saveProfileFile(name string, p *ProfileData) error {
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(configDir(), "profiles")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+	path := profilePath(name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
 type Orchestrator struct {
@@ -370,6 +394,30 @@ func (o *Orchestrator) LastParams() ConnectParams {
 	return o.lastParams
 }
 
+// refreshRelayPool перед запуском обновляет ссылки профиля из пула по Client ID.
+// Ошибка сети не фатальна: используется сохранённая ссылка.
+func (o *Orchestrator) refreshRelayPool(prof *ProfileData) {
+	if !isRelayProfile(prof) {
+		return
+	}
+	pool := fetchRelayPool(prof.Cid)
+	if pool == nil {
+		return
+	}
+	if !applyRelayPoolToProfile(prof, pool) {
+		return
+	}
+	if err := saveProfileFile(prof.Name, prof); err != nil {
+		emitSessionLog(o.appCtx, "WARN", fmt.Sprintf("[FT] пул ссылок: не удалось сохранить профиль: %v", err))
+		return
+	}
+	source := "VK"
+	if strings.ToLower(strings.TrimSpace(prof.Provider)) == freeTurnProviderWorkspace {
+		source = "VK WorkSpace"
+	}
+	emitSessionLog(o.appCtx, "INFO", fmt.Sprintf("[FT] пул ссылок: источник %s (cid=%s)", source, prof.Cid))
+}
+
 func (o *Orchestrator) startEngineOnly(ctx context.Context, p ConnectParams) error {
 	emitSessionLog(o.appCtx, "INFO", fmt.Sprintf("Загрузка профиля: %s (path: %s)", p.Profile, profilePath(p.Profile)))
 	prof, err := loadProfile(p.Profile)
@@ -377,7 +425,8 @@ func (o *Orchestrator) startEngineOnly(ctx context.Context, p ConnectParams) err
 		emitSessionLog(o.appCtx, "ERROR", fmt.Sprintf("Ошибка загрузки профиля: %v", err))
 		return err
 	}
-	emitSessionLog(o.appCtx, "INFO", fmt.Sprintf("Профиль загружен: peer=%s transport=%s mode=%s obf=%s wg_len=%d", prof.PeerAddr, prof.Transport, prof.Mode, prof.Obf, len(prof.WGConfig)))
+	o.refreshRelayPool(prof)
+	emitSessionLog(o.appCtx, "INFO", fmt.Sprintf("Профиль загружен: peer=%s transport=%s mode=%s obf=%s provider=%s wg_len=%d", prof.PeerAddr, prof.Transport, prof.Mode, prof.Obf, freeTurnProvider(prof), len(prof.WGConfig)))
 
 	engine := NewFreeturnEngine(ctx, o.onTray, func(err error) {
 		emitSessionLog(o.appCtx, "WARN", fmt.Sprintf("[Auto-Reconnect] backend завершился: %v", err))

@@ -3,6 +3,7 @@ import { SaveProfile, GetProfile } from '../../wailsjs/go/backend/App';
 import type { Server } from '../lib/types';
 import { serverStore } from '../lib/store';
 import { toastStore } from '../lib/stores/toastStore';
+import { isVkCallUrl, isWorkspaceUrl, resolveRelaySource, type RelaySource } from '../lib/utils/relayLink';
 
 interface Props {
   server: Server;
@@ -12,6 +13,10 @@ interface Props {
 
 export function ViewServer({ server, onClose, onSave }: Props) {
   const [links, setLinks] = useState(server.links || '');
+  // Активная ссылка (links), резервная (otherLink) и текст поля ввода.
+  const [otherLink, setOtherLink] = useState(server.otherRelayLink || '');
+  const [source, setSource] = useState<RelaySource>(resolveRelaySource(server.provider, server.links));
+  const [linkInput, setLinkInput] = useState(server.links || '');
   const [power, setPower] = useState(String(Math.max(10, server.power || 10)));
   const [streams, setStreams] = useState(String(server.streamsPerCred || 5));
   
@@ -38,6 +43,9 @@ export function ViewServer({ server, onClose, onSave }: Props) {
       const full: Server = { ...server, ...data };
       setProfile(full);
       setLinks(data.links || server.links || '');
+      setOtherLink(data.otherRelayLink || '');
+      setSource(resolveRelaySource(data.provider || server.provider, data.links || server.links));
+      setLinkInput(data.links || server.links || '');
       setPower(String(Math.max(10, data.power || server.power || 10)));
       setStreams(String(data.streamsPerCred || server.streamsPerCred || 5));
       setPeer(data.peer || server.peer || '');
@@ -52,6 +60,19 @@ export function ViewServer({ server, onClose, onSave }: Props) {
       setSb(sbData ? (typeof sbData === 'string' ? sbData : JSON.stringify(sbData, null, 2)) : '');
     }).catch(console.error);
   }, [server.name]);
+
+  // Переключение источника: активная и резервная ссылки меняются местами.
+  // Сторону без сохранённой ссылки выбрать нельзя, чтобы не потерять активную.
+  const switchSource = (next: RelaySource) => {
+    if (next === source) return;
+    const reserve = otherLink.trim();
+    if (!reserve) return;
+    const prev = links.trim();
+    setSource(next);
+    setLinks(reserve);
+    setOtherLink(prev);
+    setLinkInput(reserve);
+  };
 
   const handleSave = async () => {
     try {
@@ -71,13 +92,30 @@ export function ViewServer({ server, onClose, onSave }: Props) {
         }
       }
 
+      // Вставка ссылки другого типа переключает источник (withCallLink как в Android):
+      // прежняя активная ссылка уходит в резерв.
+      const typed = linkInput.trim();
+      const isDirect = provider.trim().toLowerCase() === 'direct';
+      let nextSource: RelaySource = source;
+      let nextOther = otherLink.trim();
+      if (!isDirect) {
+        if (isWorkspaceUrl(typed)) {
+          if (source !== 'workspace') nextOther = links.trim();
+          nextSource = 'workspace';
+        } else if (isVkCallUrl(typed)) {
+          if (source !== 'vk') nextOther = links.trim();
+          nextSource = 'vk';
+        }
+      }
+
       const next: Server = {
         ...profile,
-        links: links.trim(),
+        links: typed,
+        otherRelayLink: isDirect ? otherLink.trim() : nextOther,
         power: pNum,
         streamsPerCred: isNaN(sNum) ? 5 : sNum,
         peer: peer.trim(),
-        provider: provider.trim(),
+        provider: isDirect ? provider.trim() : nextSource,
         transport: transport.trim(),
         obf: obf.trim(),
         key: obfKey.trim(),
@@ -87,12 +125,29 @@ export function ViewServer({ server, onClose, onSave }: Props) {
       };
 
       await SaveProfile(next.name, next as any);
-      
+
+      // Бэкенд мог применить пул по Client ID — берём сохранённое состояние.
+      let applied: any = next;
+      try {
+        applied = (await GetProfile(next.name)) || next;
+      } catch {
+        // Профиль сохранён; оставляем введённые значения.
+      }
+      const saved: Server = {
+        ...next,
+        provider: applied.provider || next.provider,
+        links: applied.links || next.links,
+        otherRelayLink: applied.otherRelayLink || next.otherRelayLink,
+        mode: applied.mode || next.mode,
+        power: applied.power ?? next.power,
+        streamsPerCred: applied.streamsPerCred ?? next.streamsPerCred,
+      };
+
       // Update store
-      serverStore.update(next);
-      
+      serverStore.update(saved);
+
       if (onSave) {
-        onSave(next);
+        onSave(saved);
       }
       
       toastStore.show('Профиль сохранен');
@@ -219,6 +274,10 @@ export function ViewServer({ server, onClose, onSave }: Props) {
         .btn-close:hover {
           color: var(--text);
         }
+        .src-toggle { display: flex; gap: 6px; }
+        .src-toggle button { flex: 1; padding: 8px 10px; border: 1.5px solid var(--input-border); border-radius: var(--border-radius); background: var(--input-bg); color: var(--text-3); font-size: 12px; font-family: var(--font); cursor: pointer; }
+        .src-toggle button.active { border-color: var(--accent); color: var(--text); background: var(--button-hover); }
+        .src-toggle button:disabled { opacity: 0.4; cursor: not-allowed; }
         hr {
           border: 0;
           border-top: 1px solid var(--border);
@@ -261,19 +320,52 @@ export function ViewServer({ server, onClose, onSave }: Props) {
               />
             </div>
 
-            <div className="form-group">
-              <label>Ссылка VK Calls (обязательно)</label>
-              <input
-                type="text"
-                className="input"
-                value={links}
-                onChange={e => setLinks(e.target.value)}
-                placeholder="https://vk.ru/call/join/..."
-              />
-              <span style={{ fontSize: 11, color: 'var(--text-3)', lineHeight: 1.4 }}>
-                Одна или несколько ссылок через запятую. Без неё подключение через VK не запустится.
-              </span>
-            </div>
+            {provider.trim().toLowerCase() !== 'direct' && (
+              <>
+                <div className="form-group">
+                  <label>Источник звонка</label>
+                  <div className="src-toggle">
+                    <button
+                      type="button"
+                      className={source === 'vk' ? 'active' : ''}
+                      onClick={() => switchSource('vk')}
+                      disabled={source !== 'vk' && !otherLink.trim()}
+                      title={source !== 'vk' && !otherLink.trim() ? 'Нет сохранённой VK-ссылки' : undefined}
+                    >
+                      Звонок VK
+                    </button>
+                    <button
+                      type="button"
+                      className={source === 'workspace' ? 'active' : ''}
+                      onClick={() => switchSource('workspace')}
+                      disabled={source !== 'workspace' && !otherLink.trim()}
+                      title={source !== 'workspace' && !otherLink.trim() ? 'Нет сохранённой ссылки WorkSpace' : undefined}
+                    >
+                      VK WorkSpace
+                    </button>
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label>{source === 'workspace' ? 'Ссылка VK WorkSpace' : 'Ссылка VK Calls'}</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={linkInput}
+                    onChange={e => setLinkInput(e.target.value)}
+                    placeholder={source === 'workspace'
+                      ? 'https://calls.myteam.mail.ru/join/...'
+                      : 'https://vk.ru/call/join/...'}
+                  />
+                  <span style={{ fontSize: 11, color: 'var(--text-3)', lineHeight: 1.4 }}>
+                    {source === 'workspace'
+                      ? 'Гостевая ссылка WorkSpace — вход без аккаунта VK. Обычно подтягивается из пула по Client ID.'
+                      : 'Ссылка обычного звонка VK — нужна VK-сессия. Обычно подтягивается из пула по Client ID.'}
+                    {otherLink.trim() ? ' Вторая ссылка сохранена: переключение источника её не потеряет.' : ''}
+                  </span>
+                </div>
+              </>
+            )}
 
             <div className="form-group row" style={{ marginTop: 14, marginBottom: 4 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--text-3)' }}>

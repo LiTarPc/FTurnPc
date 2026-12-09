@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { IconCircleHalf2, IconX } from '@tabler/icons-react';
 import type { Server } from '../lib/types';
-import { SaveProfile } from '../../wailsjs/go/backend/App';
+import { SaveProfile, GetProfile } from '../../wailsjs/go/backend/App';
 import { parseWdttUrl } from '../lib/utils/wdttLink';
+import { isVkCallUrl, isWorkspaceUrl, resolveRelaySource, type RelaySource } from '../lib/utils/relayLink';
 
 interface Props {
   onClose: () => void;
@@ -14,6 +15,7 @@ export default function AddServer({ onClose, onAdd }: Props) {
   const [parsed, setParsed] = useState<any>(null);
   const [name, setName] = useState('');
   const [vkLink, setVkLink] = useState('');
+  const [source, setSource] = useState<RelaySource>('vk');
 
   const applyLink = (raw: string) => {
     setLink(raw);
@@ -21,19 +23,31 @@ export default function AddServer({ onClose, onAdd }: Props) {
     if (p) {
       setParsed(p);
       setName(p.name || 'Server');
-      setVkLink(p.links || '');
+      const link0 = p.links || '';
+      setVkLink(link0);
+      setSource(resolveRelaySource(p.provider, link0));
     } else {
       setParsed(null);
       setVkLink('');
+      setSource('vk');
     }
   };
+
+  // Вставка ссылки другого типа сама выбирает источник (как в Android).
+  const onCallLinkInput = (value: string) => {
+    setVkLink(value);
+    if (isWorkspaceUrl(value)) setSource('workspace');
+    else if (isVkCallUrl(value)) setSource('vk');
+  };
+
+  const isDirect = (parsed?.provider || '').trim().toLowerCase() === 'direct';
 
   const handleAdd = async () => {
     if (!parsed || !name.trim()) return;
 
     const profile = {
       name: name.trim(),
-      provider: parsed.provider || '',
+      provider: isDirect ? 'direct' : source,
       peer: parsed.peer || '',
       transport: parsed.transport || '',
       mode: parsed.mode || '',
@@ -48,15 +62,34 @@ export default function AddServer({ onClose, onAdd }: Props) {
     };
 
     try {
+      // Бэкенд подтянет ссылки из пула по Client ID (WorkSpace по умолчанию).
       await SaveProfile(name.trim(), profile as any);
     } catch (e) {
       console.warn('SaveProfile failed:', e);
     }
 
-    onAdd({
+    // Показываем в списке то, что реально сохранено (пул мог сменить источник).
+    let applied: any = profile;
+    try {
+      applied = (await GetProfile(name.trim())) || profile;
+    } catch {
+      // Оставляем данные из вставленной ссылки.
+    }
+
+    const stored = {
       ...profile,
-      host: parsed.peer || '',
-      password: parsed.key || '',
+      provider: applied.provider || profile.provider,
+      links: applied.links || profile.links,
+      otherRelayLink: applied.otherRelayLink || '',
+      mode: applied.mode || profile.mode,
+      power: applied.power ?? profile.power,
+      streamsPerCred: applied.streamsPerCred ?? profile.streamsPerCred,
+    };
+
+    onAdd({
+      ...stored,
+      host: stored.peer || '',
+      password: stored.key || '',
     });
     onClose();
   };
@@ -72,6 +105,10 @@ export default function AddServer({ onClose, onAdd }: Props) {
         .as-input { width: 100%; padding: 11px 14px; border: 1.5px solid var(--input-border); border-radius: var(--border-radius); font-size: 13px; font-family: var(--font); outline: none; margin-bottom: 10px; box-sizing: border-box; color: var(--text); background: var(--input-bg); transition: border-color 0.15s; }
         .as-input:focus { border-color: var(--input-focus); }
         .as-input::placeholder { color: var(--text-4); }
+        .as-src { display: flex; gap: 6px; margin-bottom: 10px; }
+        .as-src button { flex: 1; padding: 9px 8px; border: 1.5px solid var(--input-border); border-radius: var(--border-radius); background: var(--input-bg); color: var(--text-3); font-size: 12px; font-family: var(--font); cursor: pointer; }
+        .as-src button.active { border-color: var(--accent); color: var(--text); background: var(--button-hover); }
+        .as-hint { font-size: 11px; color: var(--text-3); line-height: 1.45; margin-bottom: 6px; }
         .as-btn { width: 100%; padding: 13px; border: none; border-radius: var(--border-radius); background: var(--accent); color: var(--accent-fg); font-size: 13px; font-family: var(--font); font-weight: 600; cursor: pointer; margin-top: 4px; }
         .as-btn:disabled { opacity: 0.4; cursor: not-allowed; }
       `}</style>
@@ -98,19 +135,40 @@ export default function AddServer({ onClose, onAdd }: Props) {
                 value={name}
                 onChange={e => setName(e.target.value)}
               />
+              {!isDirect && (
+                <div className="as-src">
+                  <button
+                    type="button"
+                    className={source === 'vk' ? 'active' : ''}
+                    onClick={() => setSource('vk')}
+                  >
+                    Звонок VK
+                  </button>
+                  <button
+                    type="button"
+                    className={source === 'workspace' ? 'active' : ''}
+                    onClick={() => setSource('workspace')}
+                  >
+                    VK WorkSpace
+                  </button>
+                </div>
+              )}
               <input
                 className="as-input"
-                placeholder="Ссылка VK Calls: https://vk.ru/call/join/..."
+                placeholder={source === 'workspace'
+                  ? 'Ссылка VK WorkSpace: https://calls.myteam.mail.ru/join/...'
+                  : 'Ссылка VK Calls: https://vk.ru/call/join/...'}
                 value={vkLink}
-                onChange={e => setVkLink(e.target.value)}
+                onChange={e => onCallLinkInput(e.target.value)}
               />
-              <div style={{ fontSize: 11, color: 'var(--text-3)', lineHeight: 1.45, marginBottom: 6 }}>
-                Ссылка звонка нужна для подключения через VK. Если она не перенеслась из ссылки сервера,
-                вставьте её сюда или позже в редакторе профиля.
+              <div className="as-hint">
+                {source === 'workspace'
+                  ? 'WorkSpace — гостевой звонок без аккаунта VK. Ссылку обычно подтягивает пул по Client ID; можно вставить вручную.'
+                  : 'Обычный звонок VK требует VK-сессию. Ссылку обычно подтягивает пул по Client ID; можно вставить вручную.'}
               </div>
             </>
           )}
-          
+
           <button className="as-btn accent-button" onClick={handleAdd} disabled={!parsed || !name.trim()}>Добавить сервер</button>
         </div>
       </div>

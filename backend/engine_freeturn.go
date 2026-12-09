@@ -285,7 +285,13 @@ func freeTurnProvider(prof *ProfileData) string {
 // VK web-session or call link is missing. Otherwise the core exits immediately
 // and the orchestrator would keep reconnecting in a loop.
 func ensureFreeTurnProviderReady(prof *ProfileData, provider string) error {
-	if provider != freeTurnProviderVK {
+	switch provider {
+	case freeTurnProviderDirect:
+		return nil
+	case freeTurnProviderWorkspace:
+		if strings.TrimSpace(prof.Links) == "" {
+			return fmt.Errorf("в профиле нет ссылки VK WorkSpace: добавьте её в редакторе профиля (поле links)")
+		}
 		return nil
 	}
 	if strings.TrimSpace(prof.Links) == "" {

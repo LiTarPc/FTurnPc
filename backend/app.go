@@ -107,20 +107,11 @@ func (a *App) SaveProfile(name string, p ProfileData) error {
 	if strings.ContainsAny(name, "\\/.") {
 		return fmt.Errorf("invalid profile name")
 	}
-	dir := filepath.Join(configDir(), "profiles")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	_ = os.Chmod(dir, 0o700)
-	data, err := json.Marshal(p)
-	if err != nil {
-		return err
-	}
-	path := profilePath(name)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
+	p.Name = name
+	// Новый ключ сразу получает ссылку из пула по Client ID (WorkSpace/VK).
+	// Ошибка сети не мешает сохранению: останется ссылка из ключа.
+	applyRelayPoolOnSave(&p)
+	return saveProfileFile(name, &p)
 }
 
 func (a *App) GetProfile(name string) (*ProfileData, error) {

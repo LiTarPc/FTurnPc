@@ -15,6 +15,8 @@ export interface Server {
   cid?: string;
   wg?: string;
   links?: string;
+  /** Вторая ссылка (VK или WorkSpace), чтобы переключение источника не теряло активную. */
+  otherRelayLink?: string;
   mode?: string;
   streamsPerCred?: number;
   sb?: any;     // sing-box конфигурация

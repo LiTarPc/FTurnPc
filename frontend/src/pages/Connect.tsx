@@ -12,7 +12,7 @@ import { settingsStore } from '../lib/store';
 import { toastStore } from '../lib/stores/toastStore';
 import { logStore } from '../lib/stores/logStore';
 import { wdttLinkStore } from '../lib/utils/wdttLink';
-import { SaveProfile } from '../../wailsjs/go/backend/App';
+import { SaveProfile, GetProfile } from '../../wailsjs/go/backend/App';
 import type { Server, TunnelState } from '../lib/types';
 import { Connect as WailsConnect, Disconnect as WailsDisconnect, ListProfiles, DeleteProfile, NetworkReady } from '../../wailsjs/go/backend/App';
 import { ServerIcon, SERVER_ICONS } from '../components/ServerIcon';
@@ -104,6 +104,8 @@ export default function Connect() {
             cid: bp.cid || s.cid,
             wg: bp.wg || s.wg,
             links: bp.links || s.links,
+            otherRelayLink: bp.otherRelayLink || s.otherRelayLink,
+            mode: bp.mode || s.mode,
             power: bp.power ?? s.power,
             streamsPerCred: bp.streamsPerCred ?? s.streamsPerCred,
           };
@@ -136,6 +138,8 @@ export default function Connect() {
             cid: bp.cid || '',
             wg: bp.wg || '',
             links: bp.links || '',
+            otherRelayLink: bp.otherRelayLink || '',
+            mode: bp.mode || '',
             power: bp.power,
             streamsPerCred: bp.streamsPerCred,
           });
@@ -244,21 +248,38 @@ export default function Connect() {
           streamsPerCred: consumed.streamsPerCred,
         };
         await SaveProfile(name, fullProfile as any);
+        // Бэкенд мог подтянуть ссылки и источник из пула по Client ID —
+        // показываем в списке то, что реально сохранено на диск.
+        let applied: any = fullProfile;
+        try {
+          applied = (await GetProfile(name)) || fullProfile;
+        } catch {
+          // Профиль сохранён; для UI остаётся то, что пришло из ссылки.
+        }
+        const stored = {
+          ...fullProfile,
+          provider: applied.provider || fullProfile.provider,
+          links: applied.links || fullProfile.links,
+          otherRelayLink: applied.otherRelayLink || '',
+          mode: applied.mode || fullProfile.mode,
+          power: applied.power ?? fullProfile.power,
+          streamsPerCred: applied.streamsPerCred ?? fullProfile.streamsPerCred,
+        };
         const existing = serverStore.getAll().find(s => s.name === name);
         let s;
         if (existing) {
           s = {
             ...existing,
-            ...fullProfile,
-            host: fullProfile.peer || existing.host,
-            password: fullProfile.key || existing.password,
+            ...stored,
+            host: stored.peer || existing.host,
+            password: stored.key || existing.password,
           };
           serverStore.update(s);
         } else {
           s = serverStore.add({
-            ...fullProfile,
-            host: fullProfile.peer || '',
-            password: fullProfile.key || '',
+            ...stored,
+            host: stored.peer || '',
+            password: stored.key || '',
           });
         }
         setServers(serverStore.getAll());
