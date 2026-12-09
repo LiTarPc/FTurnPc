@@ -3,7 +3,7 @@ import { IconCircleHalf2, IconX } from '@tabler/icons-react';
 import type { Server } from '../lib/types';
 import { SaveProfile, GetProfile } from '../../wailsjs/go/backend/App';
 import { parseWdttUrl } from '../lib/utils/wdttLink';
-import { isVkCallUrl, isWorkspaceUrl, resolveRelaySource, type RelaySource } from '../lib/utils/relayLink';
+import { isVkCallUrl, isWorkspaceUrl, isRelayLinkOf, resolveRelaySource, type RelaySource } from '../lib/utils/relayLink';
 
 interface Props {
   onClose: () => void;
@@ -15,6 +15,7 @@ export default function AddServer({ onClose, onAdd }: Props) {
   const [parsed, setParsed] = useState<any>(null);
   const [name, setName] = useState('');
   const [vkLink, setVkLink] = useState('');
+  const [otherLink, setOtherLink] = useState('');
   const [source, setSource] = useState<RelaySource>('vk');
 
   const applyLink = (raw: string) => {
@@ -25,10 +26,12 @@ export default function AddServer({ onClose, onAdd }: Props) {
       setName(p.name || 'Server');
       const link0 = p.links || '';
       setVkLink(link0);
+      setOtherLink('');
       setSource(resolveRelaySource(p.provider, link0));
     } else {
       setParsed(null);
       setVkLink('');
+      setOtherLink('');
       setSource('vk');
     }
   };
@@ -36,8 +39,30 @@ export default function AddServer({ onClose, onAdd }: Props) {
   // Вставка ссылки другого типа сама выбирает источник (как в Android).
   const onCallLinkInput = (value: string) => {
     setVkLink(value);
-    if (isWorkspaceUrl(value)) setSource('workspace');
-    else if (isVkCallUrl(value)) setSource('vk');
+    if (isWorkspaceUrl(value)) {
+      setSource('workspace');
+      if (isWorkspaceUrl(otherLink)) setOtherLink('');
+    } else if (isVkCallUrl(value)) {
+      setSource('vk');
+      if (isVkCallUrl(otherLink)) setOtherLink('');
+    }
+  };
+
+  // Переключение источника меняет активную и резервную ссылки местами.
+  const switchSource = (next: RelaySource) => {
+    if (next === source) return;
+    const typed = vkLink.trim();
+    const reserve = otherLink.trim();
+    const typedMatches = isRelayLinkOf(next, typed);
+    const reserveMatches = isRelayLinkOf(next, reserve);
+    if (typed && !typedMatches) setOtherLink(typed);
+    if (typed && !typedMatches) {
+      setVkLink(reserveMatches ? reserve : '');
+    } else if (!typed) {
+      setVkLink(reserveMatches ? reserve : '');
+      if (reserveMatches) setOtherLink('');
+    }
+    setSource(next);
   };
 
   const isDirect = (parsed?.provider || '').trim().toLowerCase() === 'direct';
@@ -45,9 +70,28 @@ export default function AddServer({ onClose, onAdd }: Props) {
   const handleAdd = async () => {
     if (!parsed || !name.trim()) return;
 
+    const typed = vkLink.trim();
+    let active = typed;
+    let reserve = otherLink.trim();
+    let relaySource: RelaySource = source;
+    if (!isDirect) {
+      const typedWorkspace = isWorkspaceUrl(typed);
+      const typedVK = isVkCallUrl(typed);
+      if (typedWorkspace) relaySource = 'workspace';
+      else if (typedVK) relaySource = 'vk';
+      if ((typedWorkspace || typedVK) && !isRelayLinkOf(relaySource, typed)) {
+        // Ссылка другого типа: оставляем её резервной, активную подставит пул.
+        reserve = typed;
+        active = isRelayLinkOf(relaySource, otherLink) ? otherLink.trim() : '';
+      } else if (!typed && isRelayLinkOf(relaySource, reserve)) {
+        active = reserve;
+        reserve = '';
+      }
+    }
+
     const profile = {
       name: name.trim(),
-      provider: isDirect ? 'direct' : source,
+      provider: isDirect ? 'direct' : relaySource,
       peer: parsed.peer || '',
       transport: parsed.transport || '',
       mode: parsed.mode || '',
@@ -56,7 +100,8 @@ export default function AddServer({ onClose, onAdd }: Props) {
       cid: parsed.cid || '',
       wg: parsed.wg || '',
       sb: parsed.sb || undefined,
-      links: (vkLink || parsed.links || '').trim(),
+      links: active,
+      otherRelayLink: isDirect ? '' : reserve,
       power: parsed.power || 9,
       streamsPerCred: parsed.streamsPerCred || 5,
     };
@@ -140,14 +185,14 @@ export default function AddServer({ onClose, onAdd }: Props) {
                   <button
                     type="button"
                     className={source === 'vk' ? 'active' : ''}
-                    onClick={() => setSource('vk')}
+                    onClick={() => switchSource('vk')}
                   >
                     Звонок VK
                   </button>
                   <button
                     type="button"
                     className={source === 'workspace' ? 'active' : ''}
-                    onClick={() => setSource('workspace')}
+                    onClick={() => switchSource('workspace')}
                   >
                     VK WorkSpace
                   </button>

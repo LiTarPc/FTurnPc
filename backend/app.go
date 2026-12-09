@@ -118,7 +118,18 @@ func (a *App) GetProfile(name string) (*ProfileData, error) {
 	if strings.ContainsAny(name, "\\/.") {
 		return nil, fmt.Errorf("invalid profile name")
 	}
-	return loadProfile(name)
+	p, err := loadProfile(name)
+	if err != nil {
+		return nil, err
+	}
+	// Редактор должен сразу видеть ссылку WorkSpace из пула и вторую ссылку
+	// для переключателя, а не только после сохранения или подключения.
+	if enrichProfileFromPool(p) {
+		if err := saveProfileFile(name, p); err != nil {
+			emitSessionLog(a.ctx, "WARN", fmt.Sprintf("[FT] пул ссылок: не удалось сохранить профиль %s: %v", name, err))
+		}
+	}
+	return p, nil
 }
 
 func (a *App) DeleteProfile(name string) error {
@@ -147,6 +158,11 @@ func (a *App) ListProfiles() map[string]ProfileData {
 		}
 		if err := json.Unmarshal(data, &p); err != nil {
 			continue
+		}
+		// Подтягиваем пул и здесь: список серверов должен сразу показывать
+		// WorkSpace-источник по умолчанию, не дожидаясь открытия редактора.
+		if enrichProfileFromPool(&p) {
+			_ = saveProfileFile(name, &p)
 		}
 		result[name] = p
 	}

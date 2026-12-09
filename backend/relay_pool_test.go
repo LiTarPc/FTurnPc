@@ -139,3 +139,88 @@ func TestApplyRelayPoolSkipsDirectAndEmptyCID(t *testing.T) {
 		t.Fatal("profile without cid must be skipped")
 	}
 }
+
+func TestApplyRelayPoolFixesWorkspaceProviderWithVKLink(t *testing.T) {
+	prof := &ProfileData{
+		Provider: freeTurnProviderWorkspace,
+		Cid:      "cid",
+		Links:    "https://vk.ru/call/join/old",
+	}
+	pool := &relayPool{
+		Workspace: []string{"https://calls.myteam.mail.ru/join/ws"},
+		VK:        []string{"https://vk.ru/call/join/pool"},
+	}
+	if !applyRelayPoolToProfile(prof, pool) {
+		t.Fatal("mismatched provider/link must be fixed")
+	}
+	if prof.Provider != freeTurnProviderWorkspace {
+		t.Fatalf("provider = %q", prof.Provider)
+	}
+	if prof.Links != "https://calls.myteam.mail.ru/join/ws" {
+		t.Fatalf("links = %q, want workspace from pool", prof.Links)
+	}
+	if prof.OtherRelayLink != "https://vk.ru/call/join/old" {
+		t.Fatalf("otherRelayLink = %q, want the old vk link", prof.OtherRelayLink)
+	}
+}
+
+func TestApplyRelayPoolFillsEmptyProviderDefaultsToWorkspace(t *testing.T) {
+	prof := &ProfileData{
+		Cid:   "cid",
+		Links: "https://vk.ru/call/join/old",
+	}
+	pool := &relayPool{
+		Workspace: []string{"https://calls.myteam.mail.ru/join/ws"},
+		VK:        []string{"https://vk.ru/call/join/pool"},
+	}
+	if !applyRelayPoolToProfile(prof, pool) {
+		t.Fatal("empty provider with a legacy vk link must switch to workspace")
+	}
+	if prof.Provider != freeTurnProviderWorkspace || prof.Links != "https://calls.myteam.mail.ru/join/ws" {
+		t.Fatalf("profile = %+v", prof)
+	}
+}
+
+func TestApplyRelayPoolRestoresExplicitVKLink(t *testing.T) {
+	prof := &ProfileData{
+		Provider:       freeTurnProviderVK,
+		Cid:            "cid",
+		OtherRelayLink: "https://calls.myteam.mail.ru/join/ws",
+	}
+	pool := &relayPool{
+		Workspace: []string{"https://calls.myteam.mail.ru/join/pool"},
+		VK:        []string{"https://vk.ru/call/join/pool"},
+	}
+	if !applyRelayPoolToProfile(prof, pool) {
+		t.Fatal("missing active vk link must be restored")
+	}
+	if prof.Provider != freeTurnProviderVK || prof.Links != "https://vk.ru/call/join/pool" {
+		t.Fatalf("profile = %+v", prof)
+	}
+	if prof.OtherRelayLink != "https://calls.myteam.mail.ru/join/ws" {
+		t.Fatalf("workspace reserve lost: %+v", prof)
+	}
+}
+
+func TestApplyRelayPoolKeepsWorkspaceLinkWithEmptyProvider(t *testing.T) {
+	prof := &ProfileData{
+		Cid:   "cid",
+		Links: "https://calls.myteam.mail.ru/join/ws",
+	}
+	pool := &relayPool{
+		Workspace: []string{"https://calls.myteam.mail.ru/join/pool"},
+		VK:        []string{"https://vk.ru/call/join/pool"},
+	}
+	if !applyRelayPoolToProfile(prof, pool) {
+		t.Fatal("workspace link with empty provider must be normalized")
+	}
+	if prof.Provider != freeTurnProviderWorkspace {
+		t.Fatalf("provider = %q", prof.Provider)
+	}
+	if prof.Links != "https://calls.myteam.mail.ru/join/ws" {
+		t.Fatalf("active workspace link lost: %q", prof.Links)
+	}
+	if prof.OtherRelayLink != "https://vk.ru/call/join/pool" {
+		t.Fatalf("otherRelayLink = %q, want vk reserve", prof.OtherRelayLink)
+	}
+}

@@ -1,9 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { SaveProfile, GetProfile } from '../../wailsjs/go/backend/App';
 import type { Server } from '../lib/types';
 import { serverStore } from '../lib/store';
 import { toastStore } from '../lib/stores/toastStore';
-import { isVkCallUrl, isWorkspaceUrl, resolveRelaySource, type RelaySource } from '../lib/utils/relayLink';
+import {
+  isVkCallUrl, isWorkspaceUrl, isRelayLinkOf, resolveRelaySource, type RelaySource,
+} from '../lib/utils/relayLink';
 
 interface Props {
   server: Server;
@@ -12,8 +14,7 @@ interface Props {
 }
 
 export function ViewServer({ server, onClose, onSave }: Props) {
-  const [links, setLinks] = useState(server.links || '');
-  // Активная ссылка (links), резервная (otherLink) и текст поля ввода.
+  // Активная ссылка (linkInput) и резервная (otherLink).
   const [otherLink, setOtherLink] = useState(server.otherRelayLink || '');
   const [source, setSource] = useState<RelaySource>(resolveRelaySource(server.provider, server.links));
   const [linkInput, setLinkInput] = useState(server.links || '');
@@ -36,13 +37,16 @@ export function ViewServer({ server, onClose, onSave }: Props) {
   const [devMode, setDevMode] = useState(false);
 
   const [profile, setProfile] = useState<Server>(server);
+  // GetProfile может подтягивать пул по сети. Если пользователь уже успел
+  // переключить источник, поздний ответ не должен откатывать его выбор.
+  const editedRef = useRef(false);
 
   useEffect(() => {
     GetProfile(server.name).then((data: any) => {
       if (!data) return;
       const full: Server = { ...server, ...data };
       setProfile(full);
-      setLinks(data.links || server.links || '');
+      if (editedRef.current) return;
       setOtherLink(data.otherRelayLink || '');
       setSource(resolveRelaySource(data.provider || server.provider, data.links || server.links));
       setLinkInput(data.links || server.links || '');
@@ -62,16 +66,36 @@ export function ViewServer({ server, onClose, onSave }: Props) {
   }, [server.name]);
 
   // Переключение источника: активная и резервная ссылки меняются местами.
-  // Сторону без сохранённой ссылки выбрать нельзя, чтобы не потерять активную.
+  // Если ссылки выбранного типа ещё нет, она подставится из пула при
+  // сохранении — выбор источника при этом не сбрасывается.
   const switchSource = (next: RelaySource) => {
     if (next === source) return;
+    editedRef.current = true;
+    const typed = linkInput.trim();
     const reserve = otherLink.trim();
-    if (!reserve) return;
-    const prev = links.trim();
+    const typedMatches = isRelayLinkOf(next, typed);
+    const reserveMatches = isRelayLinkOf(next, reserve);
+    // Прежняя активная ссылка другого типа уходит в резерв.
+    const nextOther = typed && !typedMatches ? typed : otherLink;
+    const nextActive = typedMatches ? typed : reserveMatches ? reserve : '';
     setSource(next);
-    setLinks(reserve);
-    setOtherLink(prev);
-    setLinkInput(reserve);
+    setProvider(next);
+    setOtherLink(nextOther);
+    setLinkInput(nextActive);
+  };
+
+  // Ввод ссылки сам выбирает источник: вставка WorkSpace-ссылки переключает
+  // на WorkSpace, вставка обычной VK-ссылки — на VK.
+  const onLinkInput = (value: string) => {
+    editedRef.current = true;
+    setLinkInput(value);
+    if (isWorkspaceUrl(value)) {
+      setSource('workspace');
+      setProvider('workspace');
+    } else if (isVkCallUrl(value)) {
+      setSource('vk');
+      setProvider('vk');
+    }
   };
 
   const handleSave = async () => {
@@ -92,26 +116,35 @@ export function ViewServer({ server, onClose, onSave }: Props) {
         }
       }
 
-      // Вставка ссылки другого типа переключает источник (withCallLink как в Android):
-      // прежняя активная ссылка уходит в резерв.
+      // Активная ссылка обязана соответствовать источнику (withCallLink как в
+      // Android): ссылка другого типа переносится в резерв, а недостающая
+      // активная подставляется из пула на бэкенде.
       const typed = linkInput.trim();
       const isDirect = provider.trim().toLowerCase() === 'direct';
       let nextSource: RelaySource = source;
-      let nextOther = otherLink.trim();
+      let active = typed;
+      let reserve = otherLink.trim();
       if (!isDirect) {
-        if (isWorkspaceUrl(typed)) {
-          if (source !== 'workspace') nextOther = links.trim();
-          nextSource = 'workspace';
-        } else if (isVkCallUrl(typed)) {
-          if (source !== 'vk') nextOther = links.trim();
-          nextSource = 'vk';
+        const typedWorkspace = isWorkspaceUrl(typed);
+        const typedVK = isVkCallUrl(typed);
+        if (typedWorkspace) nextSource = 'workspace';
+        else if (typedVK) nextSource = 'vk';
+
+        if ((typedWorkspace || typedVK) && !isRelayLinkOf(nextSource, typed)) {
+          // Вставлена ссылка другого типа — сохраняем её как резервную.
+          reserve = typed;
+          active = isRelayLinkOf(nextSource, otherLink) ? otherLink.trim() : '';
+        } else if (!typed && isRelayLinkOf(nextSource, reserve)) {
+          // Активная пуста, а в резерве лежит ссылка нужного типа.
+          active = reserve;
+          reserve = '';
         }
       }
 
       const next: Server = {
         ...profile,
-        links: typed,
-        otherRelayLink: isDirect ? otherLink.trim() : nextOther,
+        links: isDirect ? typed : active,
+        otherRelayLink: isDirect ? otherLink.trim() : reserve,
         power: pNum,
         streamsPerCred: isNaN(sNum) ? 5 : sNum,
         peer: peer.trim(),
@@ -329,8 +362,7 @@ export function ViewServer({ server, onClose, onSave }: Props) {
                       type="button"
                       className={source === 'vk' ? 'active' : ''}
                       onClick={() => switchSource('vk')}
-                      disabled={source !== 'vk' && !otherLink.trim()}
-                      title={source !== 'vk' && !otherLink.trim() ? 'Нет сохранённой VK-ссылки' : undefined}
+                      title="Обычный звонок VK — нужна VK-сессия"
                     >
                       Звонок VK
                     </button>
@@ -338,8 +370,7 @@ export function ViewServer({ server, onClose, onSave }: Props) {
                       type="button"
                       className={source === 'workspace' ? 'active' : ''}
                       onClick={() => switchSource('workspace')}
-                      disabled={source !== 'workspace' && !otherLink.trim()}
-                      title={source !== 'workspace' && !otherLink.trim() ? 'Нет сохранённой ссылки WorkSpace' : undefined}
+                      title="VK WorkSpace — гостевая ссылка без аккаунта VK"
                     >
                       VK WorkSpace
                     </button>
@@ -352,7 +383,7 @@ export function ViewServer({ server, onClose, onSave }: Props) {
                     type="text"
                     className="input"
                     value={linkInput}
-                    onChange={e => setLinkInput(e.target.value)}
+                    onChange={e => onLinkInput(e.target.value)}
                     placeholder={source === 'workspace'
                       ? 'https://calls.myteam.mail.ru/join/...'
                       : 'https://vk.ru/call/join/...'}

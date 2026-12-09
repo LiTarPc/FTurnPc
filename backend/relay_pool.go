@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -14,6 +15,20 @@ import (
 const relayPoolEndpoint = "https://fturnconnect.mooo.com/api/relay/pool"
 
 const relayPoolTimeout = 3 * time.Second
+
+// Несколько вызовов подряд (редактор профиля, сохранение, запуск) не должны
+// каждый раз ходить в сеть: кэш на минуту сглаживает это и ускоряет UI.
+const relayPoolCacheTTL = time.Minute
+
+var (
+	relayPoolCacheMu sync.Mutex
+	relayPoolCache   = map[string]relayPoolCacheEntry{}
+)
+
+type relayPoolCacheEntry struct {
+	pool *relayPool
+	at   time.Time
+}
 
 // relayPool — ответ endpoint'а: {"v":1,"workspace":[...],"vk":[...]}.
 type relayPool struct {
@@ -52,6 +67,9 @@ func fetchRelayPool(cid string) *relayPool {
 	if cid == "" {
 		return nil
 	}
+	if pool := cachedRelayPool(cid); pool != nil {
+		return pool
+	}
 	client := &http.Client{Timeout: relayPoolTimeout}
 	resp, err := client.Get(relayPoolEndpoint + "?cid=" + url.QueryEscape(cid))
 	if err != nil {
@@ -65,7 +83,26 @@ func fetchRelayPool(cid string) *relayPool {
 	if err != nil {
 		return nil
 	}
-	return parseRelayPool(body)
+	pool := parseRelayPool(body)
+	if pool != nil {
+		relayPoolCacheMu.Lock()
+		relayPoolCache[cid] = relayPoolCacheEntry{pool: pool, at: time.Now()}
+		relayPoolCacheMu.Unlock()
+	}
+	return pool
+}
+
+func cachedRelayPool(cid string) *relayPool {
+	relayPoolCacheMu.Lock()
+	defer relayPoolCacheMu.Unlock()
+	entry, ok := relayPoolCache[cid]
+	if !ok || time.Since(entry.at) > relayPoolCacheTTL {
+		if ok {
+			delete(relayPoolCache, cid)
+		}
+		return nil
+	}
+	return entry.pool
 }
 
 // pick — детерминированный выбор ссылки по Client ID (hash mod len, как в
@@ -135,7 +172,11 @@ func isRelayProfile(p *ProfileData) bool {
 //   - старый ключ (VK без резервной ссылки) переключается на WorkSpace,
 //     VK-ссылка уходит в резерв;
 //   - WorkSpace без резерва получает VK-ссылку для переключателя;
-//   - явный VK (с резервом) и direct/VLESS не меняются.
+//   - явный VK (VK-ссылка + резерв) и direct/VLESS не меняются.
+//
+// Дополнительно чинится смешанное состояние (provider=workspace, links=VK):
+// активная ссылка обязана соответствовать источнику, иначе ядро получает
+// WorkSpace-провайдер с VK-ссылкой и подключение падает.
 func applyRelayPoolToProfile(p *ProfileData, pool *relayPool) bool {
 	if pool == nil || !isRelayProfile(p) {
 		return false
@@ -144,33 +185,114 @@ func applyRelayPoolToProfile(p *ProfileData, pool *relayPool) bool {
 	if cid == "" {
 		return false
 	}
-	changed := false
+
 	provider := strings.ToLower(strings.TrimSpace(p.Provider))
-	legacyVkPin := provider != freeTurnProviderWorkspace && strings.TrimSpace(p.OtherRelayLink) == ""
-	if legacyVkPin {
-		if ws := pool.pick(pool.Workspace, cid); ws != "" {
-			if vk := strings.TrimSpace(p.Links); vk != "" {
-				p.OtherRelayLink = vk
-				changed = true
-			}
-			if strings.TrimSpace(p.Links) != ws {
-				p.Links = ws
-				changed = true
-			}
-			if provider != freeTurnProviderWorkspace {
-				p.Provider = freeTurnProviderWorkspace
-				changed = true
-			}
-		}
-	}
-	if strings.ToLower(strings.TrimSpace(p.Provider)) == freeTurnProviderWorkspace &&
-		strings.TrimSpace(p.OtherRelayLink) == "" {
-		if vk := pool.pick(pool.VK, cid); vk != "" {
-			p.OtherRelayLink = vk
+	links := strings.TrimSpace(p.Links)
+	other := strings.TrimSpace(p.OtherRelayLink)
+	changed := false
+
+	setLinks := func(v string) {
+		if links != v {
+			links = v
 			changed = true
 		}
 	}
+	setOther := func(v string) {
+		if other != v {
+			other = v
+			changed = true
+		}
+	}
+
+	// Явный выбор обычного VK: VK-ссылка активна и сохранён WorkSpace-резерв.
+	// Пул не перебивает такой профиль.
+	explicitVK := provider != freeTurnProviderWorkspace && links != "" &&
+		isVkCallLink(links) && other != "" && isWorkspaceCallLink(other)
+	if explicitVK {
+		return false
+	}
+
+	// Активная ссылка другого типа, чем источник. Переносим её в резерв, чтобы
+	// не потерять, и оставляем активную пустой до подстановки из пула.
+	if provider == freeTurnProviderWorkspace && isVkCallLink(links) {
+		previousOther := other
+		setOther(links)
+		if isWorkspaceCallLink(previousOther) {
+			setLinks(previousOther)
+		} else {
+			setLinks("")
+		}
+	}
+	if provider != freeTurnProviderWorkspace && isWorkspaceCallLink(links) {
+		// Ссылка WorkSpace уже активна — это WorkSpace-профиль.
+		provider = freeTurnProviderWorkspace
+		changed = true
+	}
+
+	// Старый ключ: обычный VK без резерва — это не явный выбор, а наследие
+	// до появления WorkSpace. Переводим на WorkSpace по умолчанию.
+	legacyVkPin := provider != freeTurnProviderWorkspace && other == ""
+	if legacyVkPin {
+		if ws := pool.pick(pool.Workspace, cid); ws != "" {
+			if links != "" && links != ws {
+				setOther(links)
+			}
+			setLinks(ws)
+			provider = freeTurnProviderWorkspace
+			changed = true
+		}
+	}
+
+	// Явный VK без активной ссылки: восстанавливаем VK из резерва или пула.
+	if provider != freeTurnProviderWorkspace && links == "" {
+		if isVkCallLink(other) {
+			setLinks(other)
+			setOther("")
+		} else if vk := pool.pick(pool.VK, cid); vk != "" {
+			setLinks(vk)
+		}
+	}
+
+	if provider == freeTurnProviderWorkspace {
+		if links == "" {
+			if ws := pool.pick(pool.Workspace, cid); ws != "" {
+				setLinks(ws)
+			}
+		}
+		if other == "" {
+			if vk := pool.pick(pool.VK, cid); vk != "" {
+				setOther(vk)
+			}
+		}
+	}
+
+	if p.Links != links {
+		p.Links = links
+		changed = true
+	}
+	if p.OtherRelayLink != other {
+		p.OtherRelayLink = other
+		changed = true
+	}
+	if provider != "" && p.Provider != provider {
+		p.Provider = provider
+		changed = true
+	}
 	return changed
+}
+
+// enrichProfileFromPool подтягивает пул при чтении профиля, чтобы редактор и
+// список сразу видели обе ссылки и источник по умолчанию. Ошибка сети не
+// мешает: профиль остаётся в сохранённом виде.
+func enrichProfileFromPool(p *ProfileData) bool {
+	if !isRelayProfile(p) {
+		return false
+	}
+	pool := fetchRelayPool(p.Cid)
+	if pool == nil {
+		return false
+	}
+	return applyRelayPoolToProfile(p, pool)
 }
 
 // applyRelayPoolOnSave подтягивает пул при сохранении профиля (добавление ключа

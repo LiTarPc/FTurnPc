@@ -32,3 +32,13 @@ export function resolveRelaySource(provider?: string, link?: string): RelaySourc
   if (isWorkspaceUrl(link || '')) return 'workspace';
   return 'vk';
 }
+
+/** Ссылка относится к выбранному источнику. */
+export function isRelayLinkOf(source: RelaySource, raw: string): boolean {
+  return source === 'workspace' ? isWorkspaceUrl(raw) : isVkCallUrl(raw);
+}
+
+/** Противоположный источник для резервной ссылки. */
+export function oppositeRelaySource(source: RelaySource): RelaySource {
+  return source === 'workspace' ? 'vk' : 'workspace';
+}
