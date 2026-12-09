@@ -281,6 +281,37 @@ func applyRelayPoolToProfile(p *ProfileData, pool *relayPool) bool {
 	return changed
 }
 
+// RelayPoolPreview — ссылки, которые пул выдаст этому Client ID. Нужен для
+// предпросмотра при добавлении ключа, до сохранения профиля.
+type RelayPoolPreview struct {
+	Workspace string `json:"workspace"`
+	VK        string `json:"vk"`
+}
+
+func buildRelayPoolPreview(pool *relayPool, cid string) RelayPoolPreview {
+	if pool == nil {
+		return RelayPoolPreview{}
+	}
+	return RelayPoolPreview{
+		Workspace: pool.pick(pool.Workspace, cid),
+		VK:        pool.pick(pool.VK, cid),
+	}
+}
+
+// PreviewRelayLinks возвращает пул для Client ID без сохранения профиля.
+// Пустая структура означает, что пул недоступен или Client ID неизвестен.
+func (a *App) PreviewRelayLinks(cid string) RelayPoolPreview {
+	cid = strings.TrimSpace(cid)
+	if cid == "" {
+		return RelayPoolPreview{}
+	}
+	pool := fetchRelayPool(cid)
+	if pool == nil {
+		return RelayPoolPreview{}
+	}
+	return buildRelayPoolPreview(pool, cid)
+}
+
 // enrichProfileFromPool подтягивает пул при чтении профиля, чтобы редактор и
 // список сразу видели обе ссылки и источник по умолчанию. Ошибка сети не
 // мешает: профиль остаётся в сохранённом виде.

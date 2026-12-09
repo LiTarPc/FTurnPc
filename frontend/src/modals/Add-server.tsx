@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { IconCircleHalf2, IconX } from '@tabler/icons-react';
 import type { Server } from '../lib/types';
-import { SaveProfile, GetProfile } from '../../wailsjs/go/backend/App';
+import { SaveProfile, GetProfile, PreviewRelayLinks } from '../../wailsjs/go/backend/App';
 import { parseWdttUrl } from '../lib/utils/wdttLink';
-import { isVkCallUrl, isWorkspaceUrl, isRelayLinkOf, resolveRelaySource, type RelaySource } from '../lib/utils/relayLink';
+import {
+  isVkCallUrl, isWorkspaceUrl, isRelayLinkOf, oppositeRelaySource, resolveRelaySource, type RelaySource,
+} from '../lib/utils/relayLink';
 
 interface Props {
   onClose: () => void;
@@ -17,27 +19,81 @@ export default function AddServer({ onClose, onAdd }: Props) {
   const [vkLink, setVkLink] = useState('');
   const [otherLink, setOtherLink] = useState('');
   const [source, setSource] = useState<RelaySource>('vk');
+  const [poolLinks, setPoolLinks] = useState<{ workspace: string; vk: string }>({ workspace: '', vk: '' });
+  // Нужен, чтобы поздний ответ пула не перезаписал уже изменённую вручную ссылку.
+  const linkRef = useRef('');
+  const touchedRef = useRef(false);
+
+  const poolLinkFor = (src: RelaySource) =>
+    (src === 'workspace' ? poolLinks.workspace : poolLinks.vk).trim();
 
   const applyLink = (raw: string) => {
+    linkRef.current = raw;
+    touchedRef.current = false;
     setLink(raw);
     const p = parseWdttUrl(raw.trim());
-    if (p) {
-      setParsed(p);
-      setName(p.name || 'Server');
-      const link0 = p.links || '';
-      setVkLink(link0);
-      setOtherLink('');
-      setSource(resolveRelaySource(p.provider, link0));
-    } else {
+    setPoolLinks({ workspace: '', vk: '' });
+    if (!p) {
       setParsed(null);
       setVkLink('');
       setOtherLink('');
       setSource('vk');
+      return;
     }
+    setParsed(p);
+    setName(p.name || 'Server');
+    const link0 = (p.links || '').trim();
+    const rawOther = ((p as any).otherRelayLink || '').trim();
+
+    // Та же нормализация, что в бэкенде: старый ключ без резерва — WorkSpace
+    // по умолчанию, явный VK (ссылка + WorkSpace-резерв) не трогаем.
+    let src = resolveRelaySource(p.provider, link0);
+    let active = link0;
+    let reserve = rawOther;
+    const explicitVK = isVkCallUrl(active) && isWorkspaceUrl(reserve);
+    if (!explicitVK) {
+      if (!isWorkspaceUrl(active) && !reserve) {
+        src = 'workspace';
+        if (isVkCallUrl(active)) {
+          reserve = active;
+          active = '';
+        }
+      } else if (isWorkspaceUrl(active)) {
+        src = 'workspace';
+      }
+    }
+    setVkLink(active);
+    setOtherLink(reserve);
+    setSource(src);
+
+    // Предпросмотр пула: ссылка показывается сразу при вставке ключа, ещё до
+    // сохранения профиля. Direct и ключи без Client ID пул не используют.
+    const isDirectKey = (p.provider || '').trim().toLowerCase() === 'direct';
+    const cid = (p.cid || '').trim();
+    if (isDirectKey || !cid || explicitVK) return;
+    PreviewRelayLinks(cid)
+      .then((preview: any) => {
+        if (linkRef.current !== raw) return;
+        const ws = ((preview?.workspace as string) || '').trim();
+        const vk = ((preview?.vk as string) || '').trim();
+        if (!ws && !vk) return;
+        setPoolLinks({ workspace: ws, vk });
+        if (touchedRef.current) return;
+        if (!active) {
+          const picked = src === 'workspace' ? ws : vk;
+          if (picked) setVkLink(picked);
+        }
+        if (!reserve) {
+          const other = src === 'workspace' ? vk : ws;
+          if (other && other !== active) setOtherLink(other);
+        }
+      })
+      .catch(() => {});
   };
 
   // Вставка ссылки другого типа сама выбирает источник (как в Android).
   const onCallLinkInput = (value: string) => {
+    touchedRef.current = true;
     setVkLink(value);
     if (isWorkspaceUrl(value)) {
       setSource('workspace');
@@ -49,19 +105,30 @@ export default function AddServer({ onClose, onAdd }: Props) {
   };
 
   // Переключение источника меняет активную и резервную ссылки местами.
+  // Если ссылки выбранного типа ещё нет, она подставляется из пула.
   const switchSource = (next: RelaySource) => {
     if (next === source) return;
+    touchedRef.current = true;
     const typed = vkLink.trim();
     const reserve = otherLink.trim();
-    const typedMatches = isRelayLinkOf(next, typed);
-    const reserveMatches = isRelayLinkOf(next, reserve);
-    if (typed && !typedMatches) setOtherLink(typed);
-    if (typed && !typedMatches) {
-      setVkLink(reserveMatches ? reserve : '');
-    } else if (!typed) {
-      setVkLink(reserveMatches ? reserve : '');
-      if (reserveMatches) setOtherLink('');
+
+    const nextActive = isRelayLinkOf(next, typed)
+      ? typed
+      : isRelayLinkOf(next, reserve)
+        ? reserve
+        : poolLinkFor(next);
+
+    let nextReserve = '';
+    if (typed && !isRelayLinkOf(next, typed)) nextReserve = typed;
+    else if (reserve && !isRelayLinkOf(next, reserve)) nextReserve = reserve;
+
+    if (!nextReserve) {
+      const fromPool = poolLinkFor(oppositeRelaySource(next));
+      if (fromPool && fromPool !== nextActive) nextReserve = fromPool;
     }
+
+    setVkLink(nextActive);
+    setOtherLink(nextReserve);
     setSource(next);
   };
 
@@ -86,6 +153,16 @@ export default function AddServer({ onClose, onAdd }: Props) {
       } else if (!typed && isRelayLinkOf(relaySource, reserve)) {
         active = reserve;
         reserve = '';
+      }
+      // Подставляем уже полученный предпросмотр, чтобы сохранение не зависело
+      // от повторного запроса к пулу.
+      if (!active) {
+        const fromPool = poolLinkFor(relaySource);
+        if (fromPool) active = fromPool;
+      }
+      if (!reserve) {
+        const fromPool = poolLinkFor(oppositeRelaySource(relaySource));
+        if (fromPool && fromPool !== active) reserve = fromPool;
       }
     }
 
@@ -208,9 +285,14 @@ export default function AddServer({ onClose, onAdd }: Props) {
               />
               <div className="as-hint">
                 {source === 'workspace'
-                  ? 'WorkSpace — гостевой звонок без аккаунта VK. Ссылку обычно подтягивает пул по Client ID; можно вставить вручную.'
-                  : 'Обычный звонок VK требует VK-сессию. Ссылку обычно подтягивает пул по Client ID; можно вставить вручную.'}
+                  ? 'WorkSpace — гостевой звонок без аккаунта VK. Ссылку подтягивает пул по Client ID; можно вставить вручную.'
+                  : 'Обычный звонок VK требует VK-сессию. Ссылку подтягивает пул по Client ID; можно вставить вручную.'}
               </div>
+              {otherLink.trim() && (
+                <div className="as-hint">
+                  Резервная ссылка: {otherLink.trim()}
+                </div>
+              )}
             </>
           )}
 

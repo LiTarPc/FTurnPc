@@ -26,11 +26,14 @@ export function isVkCallUrl(raw: string): boolean {
   }
 }
 
-/** Источник по профилю: явный provider=workspace или ссылка WorkSpace. */
+/** Источник по профилю: явный provider, тип ссылки, иначе WorkSpace (по умолчанию). */
 export function resolveRelaySource(provider?: string, link?: string): RelaySource {
-  if ((provider || '').trim().toLowerCase() === 'workspace') return 'workspace';
+  const p = (provider || '').trim().toLowerCase();
+  if (p === 'workspace') return 'workspace';
+  if (p === 'vk') return 'vk';
   if (isWorkspaceUrl(link || '')) return 'workspace';
-  return 'vk';
+  if (isVkCallUrl(link || '')) return 'vk';
+  return 'workspace';
 }
 
 /** Ссылка относится к выбранному источнику. */

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -24,7 +25,7 @@ import (
 // cookie через DevTools Protocol и сохраняем их в тот же vk-session.json.
 // Ручное копирование заголовка Cookie остаётся только резервным способом.
 
-const vkBrowserLoginURL = "https://id.vk.ru/account/"
+const vkBrowserLoginURL = "https://vk.ru/"
 
 const vkBrowserDefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
 	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
@@ -106,6 +107,10 @@ func runVKBrowserLogin(ctx context.Context, exe string) {
 		"--no-default-browser-check",
 		"--disable-session-crashed-bubble",
 		"--disable-features=Translate,MediaRouter",
+		// Приложение часто запущено от администратора. Без этого флага
+		// Chromium может перезапуститься без прав и завершить исходный
+		// процесс, из-за чего подключение к DevTools срывается.
+		"--do-not-de-elevate",
 		vkBrowserLoginURL,
 	)
 	cmd.Dir = profileDir
@@ -122,8 +127,9 @@ func runVKBrowserLogin(ctx context.Context, exe string) {
 	}()
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
-	target, err := waitForVKDebugTarget(ctx, baseURL, waitCh)
-	if err != nil {
+	// Ждём именно отладочный порт, а не завершение процесса: Edge/Chrome
+	// могут передать управление дочернему процессу и выйти.
+	if err := waitForDevToolsEndpoint(ctx, baseURL, waitCh); err != nil {
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			emitVKLoginEvent(ctx, "canceled", "Вход в VK отменён")
 			return
@@ -132,23 +138,58 @@ func runVKBrowserLogin(ctx context.Context, exe string) {
 		return
 	}
 
-	dialer := websocket.Dialer{HandshakeTimeout: 7 * time.Second}
-	ws, _, err := dialer.DialContext(ctx, target.WebSocketDebuggerURL, nil)
-	if err != nil {
-		emitVKLoginEvent(ctx, "error", "Не удалось подключиться к браузеру: "+err.Error())
-		return
+	var (
+		client      *cdpClient
+		ws          *websocket.Conn
+		wsCloseOnce sync.Once
+	)
+	closeConn := func() {
+		wsCloseOnce.Do(func() {
+			if ws != nil {
+				_ = ws.Close()
+			}
+		})
+		ws = nil
+		client = nil
 	}
-	defer func() { _ = ws.Close() }()
+	// Закрываем только свой временный браузер — через DevTools, потому что
+	// исходный процесс мог уже завершиться после передачи управления.
+	closeBrowser := func() {
+		if client != nil {
+			closeCtx, cancelClose := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = client.call(closeCtx, "Browser.close", nil, nil)
+			cancelClose()
+		}
+		closeConn()
+	}
+	defer closeBrowser()
 
-	// Закрываем сокет при отмене, чтобы блокирующее чтение не зависло.
-	go func() {
-		<-ctx.Done()
-		_ = ws.Close()
-	}()
+	connect := func() error {
+		closeConn()
+		target, err := findVKPageTarget(ctx, baseURL)
+		if err != nil {
+			return err
+		}
+		dialer := websocket.Dialer{HandshakeTimeout: 7 * time.Second}
+		conn, _, err := dialer.DialContext(ctx, target.WebSocketDebuggerURL, nil)
+		if err != nil {
+			return err
+		}
+		ws = conn
+		client = &cdpClient{ws: conn}
+		go func(c *websocket.Conn) {
+			<-ctx.Done()
+			_ = c.Close()
+		}(conn)
+		return client.call(ctx, "Network.enable", nil, nil)
+	}
 
-	client := &cdpClient{ws: ws}
-	if err := client.call(ctx, "Network.enable", nil, nil); err != nil {
-		emitVKLoginEvent(ctx, "error", "Браузер не принял команду Network.enable: "+err.Error())
+	if err := connect(); err != nil {
+		if ctx.Err() != nil {
+			emitVKLoginEvent(ctx, "canceled", "Вход в VK отменён")
+			return
+		}
+		emitVKLoginEvent(ctx, "error", "Не удалось подключиться к браузеру: "+err.Error())
 		return
 	}
 
@@ -157,14 +198,16 @@ func runVKBrowserLogin(ctx context.Context, exe string) {
 	deadline := time.Now().Add(10 * time.Minute)
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
+	lastConnect := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			emitVKLoginEvent(ctx, "canceled", "Вход в VK отменён")
 			return
 		case <-waitCh:
-			emitVKLoginEvent(ctx, "canceled", "Окно браузера закрыто, вход в VK не завершён")
-			return
+			// Исходный процесс завершился, но браузер может жить дальше.
+			// Дальше ориентируемся на отладочный порт.
+			waitCh = nil
 		case <-ticker.C:
 		}
 
@@ -173,14 +216,26 @@ func runVKBrowserLogin(ctx context.Context, exe string) {
 			return
 		}
 
-		var cookies struct {
-			Cookies []cdpCookie `json:"cookies"`
-		}
-		if err := client.call(ctx, "Network.getAllCookies", nil, &cookies); err != nil {
-			// Навигация могла пересоздать target; пробуем дальше.
+		cookies, err := getAllVKCookies(ctx, client)
+		if err != nil {
+			if ctx.Err() != nil {
+				continue
+			}
+			if !devToolsAlive(baseURL) {
+				emitVKLoginEvent(ctx, "canceled", "Окно браузера закрыто, вход в VK не завершён")
+				return
+			}
+			// Вкладка могла пересоздаться при навигации — переподключаемся.
+			if time.Since(lastConnect) > 3*time.Second {
+				lastConnect = time.Now()
+				if rerr := connect(); rerr != nil {
+					continue
+				}
+				userAgent = vkBrowserFetchUserAgent(ctx, client)
+			}
 			continue
 		}
-		header := buildVKCookieHeader(cookies.Cookies)
+		header := buildVKCookieHeader(cookies)
 		if !hasAuthorizedVKCookie(header) {
 			continue
 		}
@@ -203,22 +258,63 @@ type cdpTarget struct {
 	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 }
 
-func waitForVKDebugTarget(ctx context.Context, baseURL string, waitCh <-chan error) (cdpTarget, error) {
-	client := &http.Client{Timeout: 2 * time.Second}
-	deadline := time.Now().Add(35 * time.Second)
+func waitForDevToolsEndpoint(ctx context.Context, baseURL string, waitCh <-chan error) error {
+	httpClient := &http.Client{Timeout: 2 * time.Second}
+	deadline := time.Now().Add(40 * time.Second)
+	var exitedAt time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return context.Canceled
+		case <-waitCh:
+			// Запоминаем завершение исходного процесса, но не считаем его
+			// фатальным: браузер мог перезапуститься отдельным процессом.
+			if exitedAt.IsZero() {
+				exitedAt = time.Now()
+			}
+			waitCh = nil
+		default:
+		}
+		if !exitedAt.IsZero() && time.Since(exitedAt) > 12*time.Second {
+			return errors.New("браузер не открыл отладочный порт. Закройте все окна Edge/Chrome и попробуйте снова")
+		}
+		if time.Now().After(deadline) {
+			return errors.New("браузер не открыл отладочный порт за 40 секунд")
+		}
+
+		resp, err := httpClient.Get(baseURL + "/json/version")
+		if err == nil {
+			ok := resp.StatusCode == http.StatusOK
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+			_ = resp.Body.Close()
+			if ok {
+				return nil
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return context.Canceled
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+func findVKPageTarget(ctx context.Context, baseURL string) (cdpTarget, error) {
+	httpClient := &http.Client{Timeout: 2 * time.Second}
+	deadline := time.Now().Add(25 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return cdpTarget{}, context.Canceled
-		case <-waitCh:
-			return cdpTarget{}, errors.New("браузер закрылся до подключения")
-		case <-time.After(400 * time.Millisecond):
+		default:
 		}
 
-		resp, err := client.Get(baseURL + "/json/list")
+		resp, err := httpClient.Get(baseURL + "/json/list")
 		if err != nil {
 			lastErr = err
+			time.Sleep(400 * time.Millisecond)
 			continue
 		}
 		var targets []cdpTarget
@@ -226,6 +322,7 @@ func waitForVKDebugTarget(ctx context.Context, baseURL string, waitCh <-chan err
 		_ = resp.Body.Close()
 		if err != nil {
 			lastErr = err
+			time.Sleep(400 * time.Millisecond)
 			continue
 		}
 		chosen := cdpTarget{}
@@ -245,11 +342,42 @@ func waitForVKDebugTarget(ctx context.Context, baseURL string, waitCh <-chan err
 			return chosen, nil
 		}
 		lastErr = errors.New("браузер ещё не открыл вкладку")
+		time.Sleep(400 * time.Millisecond)
 	}
 	if lastErr == nil {
 		lastErr = errors.New("браузер не ответил")
 	}
 	return cdpTarget{}, fmt.Errorf("не удалось подключиться к браузеру: %w", lastErr)
+}
+
+func devToolsAlive(baseURL string) bool {
+	httpClient := &http.Client{Timeout: 1500 * time.Millisecond}
+	resp, err := httpClient.Get(baseURL + "/json/version")
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func getAllVKCookies(ctx context.Context, client *cdpClient) ([]cdpCookie, error) {
+	var cookies struct {
+		Cookies []cdpCookie `json:"cookies"`
+	}
+	if err := client.call(ctx, "Network.getAllCookies", nil, &cookies); err == nil {
+		return cookies.Cookies, nil
+	} else if ctx.Err() != nil {
+		return nil, err
+	}
+	// Запасной вариант для сборок, где getAllCookies недоступен на вкладке.
+	var storage struct {
+		Cookies []cdpCookie `json:"cookies"`
+	}
+	if err := client.call(ctx, "Storage.getCookies", nil, &storage); err != nil {
+		return nil, err
+	}
+	return storage.Cookies, nil
 }
 
 type cdpClient struct {

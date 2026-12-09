@@ -224,3 +224,24 @@ func TestApplyRelayPoolKeepsWorkspaceLinkWithEmptyProvider(t *testing.T) {
 		t.Fatalf("otherRelayLink = %q, want vk reserve", prof.OtherRelayLink)
 	}
 }
+
+func TestBuildRelayPoolPreview(t *testing.T) {
+	const cid = "11da920d44e7dd0113aaf7b979685d11"
+	pool := &relayPool{
+		Workspace: []string{
+			"https://calls.myteam.mail.ru/join/a",
+			"https://calls.myteam.mail.ru/join/b",
+		},
+		VK: []string{"https://vk.ru/call/join/x"},
+	}
+	preview := buildRelayPoolPreview(pool, cid)
+	if preview.Workspace != pool.pick(pool.Workspace, cid) {
+		t.Fatalf("workspace = %q, want deterministic pick", preview.Workspace)
+	}
+	if preview.VK != "https://vk.ru/call/join/x" {
+		t.Fatalf("vk = %q", preview.VK)
+	}
+	if empty := buildRelayPoolPreview(nil, cid); empty.Workspace != "" || empty.VK != "" {
+		t.Fatalf("nil pool preview = %+v", empty)
+	}
+}
