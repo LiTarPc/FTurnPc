@@ -4,7 +4,7 @@
 
 ## Первый запуск
 
-1. Скачайте Windows x64 installer из [стабильного релиза v2.1.0](https://github.com/LiTarPc/FTurnPc/releases/tag/v2.1.0). Для тестирования есть [rolling preview](https://github.com/LiTarPc/FTurnPc/releases/tag/singbox-fix-latest), состав которого меняется при новых сборках.
+1. Скачайте Windows x64 installer из [стабильного релиза v2.2.0](https://github.com/LiTarPc/FTurnPc/releases/tag/v2.2.0). Для тестирования есть [rolling preview](https://github.com/LiTarPc/FTurnPc/releases/tag/singbox-fix-latest), состав которого меняется при новых сборках.
 2. Установите приложение и запустите FTurnPc с правами администратора. Они нужны для TUN и маршрутов Windows.
 3. Для ключей WorkSpace (по умолчанию) ничего вставлять не нужно: ссылка звонка приходит из пула по Client ID. Для обычных звонков VK откройте «VK-сессия» в боковом меню и вставьте Cookie с vk.ru (см. ниже).
 4. Добавьте профиль, полученный от администратора сервера.
